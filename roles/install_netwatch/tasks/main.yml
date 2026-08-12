@@ -1,0 +1,49 @@
+---
+- name: Check if netwatch is already installed
+  stat:
+    path: /usr/local/bin/netwatch
+  register: netwatch_binary
+
+- name: Get latest netwatch release info
+  uri:
+    url: https://api.github.com/repos/matthart1983/netwatch/releases/latest
+    return_content: true
+  register: netwatch_release
+  when: not netwatch_binary.stat.exists
+
+- name: Download netwatch static tarball
+  get_url:
+    url: "{{ netwatch_release.json.assets | selectattr('name', 'equalto', 'netwatch-linux-x86_64-static.tar.gz') | map(attribute='browser_download_url') | first }}"
+    dest: /tmp/netwatch.tar.gz
+    mode: '0644'
+  when:
+    - not netwatch_binary.stat.exists
+    - ansible_machine == "x86_64"
+
+- name: Extract netwatch tarball
+  unarchive:
+    src: /tmp/netwatch.tar.gz
+    dest: /tmp
+    remote_src: yes
+  when:
+    - not netwatch_binary.stat.exists
+    - ansible_machine == "x86_64"
+
+- name: Install netwatch to /usr/local/bin
+  copy:
+    src: /tmp/netwatch-linux-x86_64-static
+    dest: /usr/local/bin/netwatch
+    mode: '0755'
+    remote_src: yes
+  when:
+    - not netwatch_binary.stat.exists
+    - ansible_machine == "x86_64"
+
+- name: Clean up netwatch temp files
+  file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/netwatch.tar.gz
+    - /tmp/netwatch-linux-x86_64-static
+  when: not netwatch_binary.stat.exists
