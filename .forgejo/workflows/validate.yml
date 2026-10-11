@@ -166,13 +166,32 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Count lines of code
-        run: scc --no-complexity . | tee /tmp/scc_output.txt
+      - name: Count lines of code (files changed in this PR)
+        run: |
+          git fetch origin ${{ github.base_ref }}
+          CHANGED=$(git diff --name-only --diff-filter=d \
+            origin/${{ github.base_ref }}...HEAD \
+            | grep -vE '^(\.ansible/|\.forgejo/|_deprecated/)' \
+            || true)
+          if [ -z "$CHANGED" ]; then
+            echo "No non-excluded files changed in this PR." | tee /tmp/scc_output.txt
+            exit 0
+          fi
+          {
+            echo "Files changed in this PR:"
+            echo "$CHANGED" | sed 's/^/  /'
+            echo
+            printf '%s\n' "$CHANGED" | xargs scc --no-complexity
+            echo
+            git diff --shortstat origin/${{ github.base_ref }}...HEAD
+          } | tee /tmp/scc_output.txt
 
       - name: Post stats comment
         env:
-          GH_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          GH_TOKEN: ${{ secrets.CI_STATS_BOT_KEY }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
           API_BASE: ${{ secrets.FORGEJO_API_URL }}
@@ -185,7 +204,7 @@ jobs:
           with open("/tmp/scc_output.txt") as f:
               stats = f.read().strip()
 
-          body = f"{MARKER}\n## Code stats\n\n```\n{stats}\n```"
+          body = f"{MARKER}\n## Code stats (this PR)\n\n```\n{stats}\n```"
           token = os.environ["GH_TOKEN"]
           api   = os.environ["API_BASE"]
           repo  = os.environ["REPO"]
@@ -201,8 +220,12 @@ jobs:
                   return None
 
           # This job is `continue-on-error: true` (informational, must never block a
-          # merge) — but that also meant a broken FORGEJO_TOKEN silently showed green.
+          # merge) — but that also meant a broken CI_STATS_BOT_KEY silently showed green.
           # Exiting non-zero on failure keeps the step visibly red without blocking.
+          # Note: this secret can't be named *_TOKEN — this Forgejo instance's API
+          # rejects creating/updating any secret name ending in _TOKEN (confirmed
+          # 2026-08-22); the old FORGEJO_TOKEN secret only still exists because it
+          # predates that validation.
           comments = req("GET", f"{api}/repos/{repo}/issues/{pr}/comments")
           if comments is None:
               print("Could not fetch comments — failing this step so the breakage is visible.")
