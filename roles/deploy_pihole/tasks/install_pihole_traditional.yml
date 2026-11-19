@@ -54,6 +54,7 @@
     template:
       src: pihole_setup_vars.j2
       dest: /etc/pihole/setupVars.conf
+      diff: false  # the rendered file contains the web password hash
       owner: pihole #replaced root with this so that the pihole username could access the database file
       group: pihole
       mode: 0600
@@ -145,7 +146,7 @@
   - name: add gravity-sync.conf file to /etc/gravity-sync/
     when: dns_server_private_ssh_key is defined  # gravity-sync is legacy (Pi-hole v6 uses Teleporter); skipped when no key is provided
     template:
-      src: "{{ lookup('env', 'HOME') }}/code_base/ansible_projects/templates/gravity_sync_dot_conf.j2"
+      src: gravity_sync_dot_conf.j2
       dest: /etc/gravity-sync/gravity-sync.conf
       owner: "{{ username }}"
       group: "{{ username }}"

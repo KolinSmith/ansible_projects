@@ -29,21 +29,18 @@ This role intelligently detects whether Pi-hole should be deployed via Docker Co
 - `username` - User for file ownership (legacy variable)
 
 **Required vault variables (in `group_vars/all/vault.yml`):**
-- `vault_pihole_webpassword` - Pi-hole web interface password (hashed with sha256)
+- `vault_pihole_webpassword` - Pi-hole web interface password, plaintext. The traditional install hashes it at render time (double sha256, as Pi-hole expects); the Docker env templates pass it through as-is.
 
 **Optional variables:**
 - `dns_server_private_ssh_key` - SSH key for gravity-sync (traditional install only)
 
-### How to Generate Password Hash
+### Web password
 
-```bash
-# Generate hashed password for vault
-echo -n 'your_password' | sha256sum | awk '{print $1}'
-
-# Add to group_vars/all/vault.yml
-ansible-vault edit group_vars/all/vault.yml
-# Add: vault_pihole_webpassword: "your_hashed_password_here"
-```
+`vault_pihole_webpassword` holds the plaintext password. Do not put a hash in the vault or in
+`templates/`: the Docker env templates need the plaintext, and the traditional install derives
+the hash itself. Change it with the usual vault workflow (decrypt, edit, re-encrypt), then
+set the same password on the running Pi-hole (`pihole setpassword`) since `setupVars.conf`
+is only read at install time.
 
 ## Dependencies
 

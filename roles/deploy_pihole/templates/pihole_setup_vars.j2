@@ -1,4 +1,4 @@
-WEBPASSWORD=8417b62458f73179c722f75cfef3a2cc19ef80dab42737f3f5641444ab2b4d0e
+WEBPASSWORD={{ vault_pihole_webpassword | hash('sha256') | hash('sha256') }}
 DNSMASQ_LISTENING=single
 DNS_FQDN_REQUIRED=true
 DNS_BOGUS_PRIV=true

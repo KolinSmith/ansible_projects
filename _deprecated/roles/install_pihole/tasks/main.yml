@@ -7,7 +7,7 @@
 
   - name: add setupVars.conf file for unattended install
     template:
-      src: /home/dax/code_base/ansible_projects/templates/pihole_setup_vars.j2
+      src: /home/dax/code_base/ansible_projects/roles/deploy_pihole/templates/pihole_setup_vars.j2
       dest: /etc/pihole/setupVars.conf
 
   - name: run install script with unattended
