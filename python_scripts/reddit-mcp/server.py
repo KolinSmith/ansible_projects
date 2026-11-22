@@ -28,6 +28,7 @@ USER_AGENT = os.environ.get(
 MAX_LIMIT = 100          # Arctic Shift's per-request cap
 MIN_INTERVAL = 0.6       # seconds between requests, be polite to a volunteer service
 RETRIES = 4
+MAX_RATE_LIMIT_WAIT = 30  # seconds; if the reset is longer than this, give up and report it
 
 mcp = FastMCP("reddit")
 _lock = threading.Lock()
@@ -69,6 +70,17 @@ def _get(path: str, params: dict) -> list:
             retryable = resp.status_code in (429,) or resp.status_code >= 500 or "timeout" in error.lower()
             if not retryable:
                 break
+            if resp.status_code == 429:
+                # The archive says to wait until X-RateLimit-Reset (seconds) before retrying.
+                try:
+                    reset = float(resp.headers.get("X-RateLimit-Reset", ""))
+                except ValueError:
+                    reset = 0.0
+                if reset > MAX_RATE_LIMIT_WAIT:
+                    last_error = f"rate limited; resets in {int(reset)}s"
+                    break
+                time.sleep(max(reset, 1.0) + 1)
+                continue
         time.sleep(2 * (attempt + 1))
     raise RuntimeError(f"Arctic Shift request failed after retries: {last_error}")
 
