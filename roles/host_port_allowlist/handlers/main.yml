@@ -1,0 +1,6 @@
+---
+- name: Restart host-port-allowlist
+  ansible.builtin.systemd:
+    name: host-port-allowlist
+    state: restarted
+    daemon_reload: true

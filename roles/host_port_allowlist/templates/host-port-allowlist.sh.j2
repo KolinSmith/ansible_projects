@@ -1,0 +1,28 @@
+#!/bin/sh
+# Managed by Ansible (role host_port_allowlist). Idempotent: rebuilds the HOST-PORT-ALLOWLIST chain.
+set -eu
+CHAIN=HOST-PORT-ALLOWLIST
+
+case "${1:-start}" in
+  start)
+    iptables -N "$CHAIN" 2>/dev/null || true
+    iptables -F "$CHAIN"
+    iptables -A "$CHAIN" -i lo -j RETURN
+{% for rule in host_port_allowlist %}
+{% for src in rule.allow_from %}
+    iptables -A "$CHAIN" -p tcp --dport {{ rule.port }} -s {{ src }} -j RETURN
+{% endfor %}
+    iptables -A "$CHAIN" -p tcp --dport {{ rule.port }} -j DROP
+{% endfor %}
+    iptables -C INPUT -j "$CHAIN" 2>/dev/null || iptables -I INPUT 1 -j "$CHAIN"
+    ;;
+  stop)
+    iptables -D INPUT -j "$CHAIN" 2>/dev/null || true
+    iptables -F "$CHAIN" 2>/dev/null || true
+    iptables -X "$CHAIN" 2>/dev/null || true
+    ;;
+  *)
+    echo "usage: $0 start|stop" >&2
+    exit 2
+    ;;
+esac

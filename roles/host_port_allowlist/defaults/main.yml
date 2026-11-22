@@ -1,0 +1,8 @@
+---
+# TCP ports that must only be reachable from specific source addresses, enforced on the host
+# itself (iptables INPUT). Use it for host-network services that have no source restriction of
+# their own, as a second wall behind the network firewall.
+#
+# Each entry: port, allow_from (list of source IPs/CIDRs). Loopback is always allowed.
+# Everything else to that port is dropped. Remove an entry and re-run to open it again.
+host_port_allowlist: []

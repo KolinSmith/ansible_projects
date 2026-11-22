@@ -1,0 +1,12 @@
+---
+# Standalone inventory (not the shared `hosts` file).
+all:
+  vars:
+    ansible_user: dax
+    ansible_ssh_private_key_file: ~/.ssh/id_ed25519
+    ansible_become: true
+  children:
+    operator_hosts:
+      hosts:
+        operator:
+          ansible_host: 172.16.9.10   # DMZ VLAN 300

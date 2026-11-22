@@ -1,0 +1,14 @@
+# Managed by Ansible (role host_port_allowlist)
+[Unit]
+Description=Host port allowlist (iptables)
+After=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/host-port-allowlist.sh start
+ExecStop=/usr/local/sbin/host-port-allowlist.sh stop
+
+[Install]
+WantedBy=multi-user.target

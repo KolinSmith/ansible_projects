@@ -1,0 +1,20 @@
+# Host-level allowlist on operator: node-exporter (TCP 9100) is bound to operator's own address
+# but has no source restriction, and the Servers VLAN can reach operator on any port. Only Borg's
+# Prometheus (192.168.9.7) may reach it. Tor's 9035 is already restricted by MetricsPortPolicy.
+#
+# Review first, then apply (from the repo root):
+#   ansible-playbook -i playbooks/operator_host_firewall/inventory.yml playbooks/operator_host_firewall/operator_host_firewall.yml --check --diff
+#   ansible-playbook -i playbooks/operator_host_firewall/inventory.yml playbooks/operator_host_firewall/operator_host_firewall.yml
+#
+# Rollback: remove the entry from host_port_allowlist (or set it to []) and re-run, or
+#   systemctl disable --now host-port-allowlist   (the stop action removes the chain).
+- name: Operator host firewall
+  hosts: operator_hosts
+  gather_facts: false
+  vars:
+    host_port_allowlist:
+      - port: 9100
+        allow_from:
+          - 192.168.9.7
+  roles:
+    - host_port_allowlist

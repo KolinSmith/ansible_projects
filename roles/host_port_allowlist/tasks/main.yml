@@ -1,0 +1,32 @@
+---
+- name: Ensure iptables is installed
+  ansible.builtin.package:
+    name: iptables
+    state: present
+
+- name: Install the allowlist script
+  ansible.builtin.template:
+    src: host-port-allowlist.sh.j2
+    dest: /usr/local/sbin/host-port-allowlist.sh
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart host-port-allowlist
+
+- name: Install the systemd unit
+  ansible.builtin.template:
+    src: host-port-allowlist.service.j2
+    dest: /etc/systemd/system/host-port-allowlist.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart host-port-allowlist
+
+- name: Enable and start the allowlist
+  ansible.builtin.systemd:
+    name: host-port-allowlist
+    enabled: true
+    state: started
+    daemon_reload: true
+  # In --check mode the unit file does not exist yet, so this task cannot find the service.
+  ignore_errors: "{{ ansible_check_mode }}"
