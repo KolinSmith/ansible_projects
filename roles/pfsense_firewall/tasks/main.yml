@@ -1,0 +1,18 @@
+---
+- name: Manage pfSense firewall rules
+  pfsensible.core.pfsense_rule:
+    name: "{{ item.name }}"
+    action: "{{ item.action | default('pass') }}"
+    interface: "{{ item.interface }}"
+    ipprotocol: "{{ item.ipprotocol | default('inet') }}"
+    protocol: "{{ item.protocol }}"
+    source: "{{ item.source }}"
+    destination: "{{ item.destination }}"
+    destination_port: "{{ item.destination_port | default(omit) }}"
+    before: "{{ item.before | default(omit) }}"
+    after: "{{ item.after | default(omit) }}"
+    state: "{{ item.state | default('present') }}"
+  loop: "{{ pfsense_firewall_rules }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.state | default('present') }})"
+  tags: [pfsense, rules]
