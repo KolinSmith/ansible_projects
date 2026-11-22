@@ -31,7 +31,7 @@ The old `REDDIT_CLIENT_ID` setting is no longer used and can be removed.
 - It is an archive snapshot: scores and comment counts can lag the live site.
 - The service is volunteer-run with no uptime guarantees. Requests are spaced and retried on timeouts; if it is down, the tools raise an error.
 - Search covers titles only (the archive's full-text `query` parameter times out).
-- Keep usage light (a handful of requests per run).
+- **Usage rules (the maintainer's guidance for this free service):** a couple of requests per second at most (the server spaces calls 0.6s apart), wait for `X-RateLimit-Reset` after a 429 (the server does), and never bulk-scrape through the API. For large jobs use the project's monthly dumps instead. Keep each run to a handful of calls (list posts, read one or two posts).
 
 ## Primary use case
 
