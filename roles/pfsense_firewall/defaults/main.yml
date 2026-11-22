@@ -1,0 +1,38 @@
+---
+# Firewall rules this repo manages on pfSense. The live firewall also has rules made in the
+# web UI that are NOT listed here; this role only creates/updates/removes the rules below
+# (matched by name), and never touches the others.
+#
+# Each entry: name, interface, source, destination, destination_port (optional), protocol,
+# and ONE of before/after (an existing rule name) to place it. action defaults to pass,
+# ipprotocol to inet, state to present. List order is application order, so a rule may use
+# an earlier entry as its anchor.
+#
+# Rollback: set `state: absent` on the entry and re-run.
+pfsense_firewall_rules:
+  # Servers VLAN (opt4): Borg's Prometheus may scrape operaTor, nothing else.
+  # Tor MetricsPort. Inner wall is MetricsPortPolicy in the operator torrc.
+  - name: 'Allow Borg Prometheus to operaTor Tor metrics'
+    interface: opt4
+    protocol: tcp
+    source: 192.168.9.7
+    destination: 172.16.9.10
+    destination_port: 9035
+    after: 'Allow Borg SSH to operaTor'
+  # node-exporter, bound to operator's own address (172.16.9.10:9100).
+  - name: 'Allow Borg Prometheus to operaTor node-exporter'
+    interface: opt4
+    protocol: tcp
+    source: 192.168.9.7
+    destination: 172.16.9.10
+    destination_port: 9100
+    after: 'Allow Borg Prometheus to operaTor Tor metrics'
+  # DMZ (opt8): operaTor may ship syslog to Voyager only. Sits directly above
+  # "Block DMZ to all private ranges"; confirm the order in the pfSense UI after applying.
+  - name: 'Allow operaTor syslog to Voyager'
+    interface: opt8
+    protocol: tcp
+    source: 172.16.9.10
+    destination: 192.168.9.2
+    destination_port: 514
+    before: 'Block DMZ to all private ranges'

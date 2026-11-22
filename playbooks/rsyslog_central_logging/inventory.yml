@@ -23,7 +23,7 @@ all:
         forgejo-runner:
           ansible_host: 192.168.9.101
         operator:
-          ansible_host: 172.16.9.10   # DMZ VLAN; needs the pfSense rule in pfsense_operator_syslog.yml
+          ansible_host: 172.16.9.10   # DMZ VLAN; needs the pfSense rule in roles/pfsense_firewall (playbooks/pfsense/pfsense.yml)
         dmz:
           ansible_host: 100.86.4.29
           rsyslog_server_host: 100.118.193.29   # Voyager's Tailscale address
