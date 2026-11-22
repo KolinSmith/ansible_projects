@@ -4,3 +4,5 @@
     name: host-port-allowlist
     state: restarted
     daemon_reload: true
+  # In --check mode the unit file does not exist yet, so the service cannot be found.
+  ignore_errors: "{{ ansible_check_mode }}"
