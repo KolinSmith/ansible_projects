@@ -1,0 +1,18 @@
+# The one entry point for pfSense changes made from this repo.
+#
+# Review first, then apply:
+#   ansible-playbook playbooks/pfsense/pfsense.yml --tags rules --check --diff
+#   ansible-playbook playbooks/pfsense/pfsense.yml --tags rules
+#
+# Rules live as data in roles/pfsense_firewall/defaults/main.yml (override with
+# pfsense_firewall_rules in group_vars if needed). Rollback a rule by setting
+# `state: absent` on its entry. Never edit /cf/conf/config.xml by hand; it holds secrets.
+# The config is backed up nightly by the deploy_pfsense_backup role.
+- name: pfsense
+  hosts: pfsense_router
+  gather_facts: false
+  become: true
+  collections:
+    - pfsensible.core
+  roles:
+    - pfsense_firewall

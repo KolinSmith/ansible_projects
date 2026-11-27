@@ -1,0 +1,38 @@
+---
+# Fail the run if the live Pi-hole does not use the DNS settings the vault says it should.
+#
+# Why: Pi-hole v6 silently ignores the v5 environment variable names (PIHOLE_DNS_, DNSSEC,
+# REV_SERVER*). defiant ran for months on v6's defaults (Google upstreams over plain port 53,
+# DNSSEC off, no reverse server) while every lookup still worked, so nothing noticed.
+# Needs: pihole_container_name and the vault_pihole_* variables (see pihole_docker_deploy.yml).
+
+- name: Read the live Pi-hole DNS settings
+  ansible.builtin.command:
+    cmd: "docker exec {{ pihole_container_name }} pihole-FTL --config {{ item }}"
+  loop:
+    - dns.upstreams
+    - dns.dnssec
+    - dns.revServers
+  register: pihole_live_dns
+  changed_when: false
+  check_mode: false
+
+- name: Assert the live upstreams, DNSSEC and reverse server match the vault
+  ansible.builtin.assert:
+    that:
+      - >-
+        (pihole_live_dns.results[0].stdout | regex_replace('[\[\]\s]', '') | split(','))
+        == (vault_pihole_upstream_dns | split(';'))
+      - pihole_live_dns.results[1].stdout | trim == 'true'
+      - >-
+        (pihole_live_dns.results[2].stdout | regex_replace('[\[\]\s]', ''))
+        is match('^true,' ~ vault_pihole_rev_server_cidr ~ ',' ~ vault_pihole_rev_server_target ~ ',')
+    quiet: true
+    fail_msg: >-
+      {{ pihole_container_name }} is not using the expected DNS settings. Live values:
+      dns.upstreams={{ pihole_live_dns.results[0].stdout | trim }},
+      dns.dnssec={{ pihole_live_dns.results[1].stdout | trim }},
+      dns.revServers={{ pihole_live_dns.results[2].stdout | trim }}.
+      Expected upstreams {{ vault_pihole_upstream_dns }}, DNSSEC true, reverse server
+      {{ vault_pihole_rev_server_cidr }} via {{ vault_pihole_rev_server_target }}.
+      Check the compose environment uses the v6 FTLCONF_dns_* names.

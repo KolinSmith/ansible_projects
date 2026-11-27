@@ -1,107 +1,194 @@
 #!/usr/bin/env python3
 """
-Reddit MCP server using application-only OAuth.
+Reddit MCP server backed by the Arctic Shift public archive.
 
-Works with Reddit "installed app" type registrations — no client secret required.
-Provides read-only access to public subreddits.
+Reddit now blocks unapproved API clients and anonymous access at the network
+edge, so this server no longer talks to Reddit. It reads public posts and
+comments from Arctic Shift (https://github.com/ArthurHeitmann/arctic_shift), a
+third-party archive that ingests Reddit continuously. No credentials needed.
+
+Read-only. Data is an archive snapshot: scores and comment counts may lag the
+live site, and the service has no uptime guarantees.
 """
 
+import datetime
 import os
-import praw
+import re
+import threading
+import time
+
+import httpx
 from fastmcp import FastMCP
 
-CLIENT_ID = os.environ.get("REDDIT_CLIENT_ID", "")
+BASE_URL = os.environ.get("ARCTIC_SHIFT_BASE", "https://arctic-shift.photon-reddit.com/api")
 USER_AGENT = os.environ.get(
     "REDDIT_USER_AGENT",
-    "linux:claude-reddit-mcp:1.0 (by /u/Nilok337)"
+    "claude-code-reddit-mcp/2.0 (personal read-only client of the Arctic Shift archive)",
 )
+MAX_LIMIT = 100          # Arctic Shift's per-request cap
+MIN_INTERVAL = 0.6       # seconds between requests, be polite to a volunteer service
+RETRIES = 4
+MAX_RATE_LIMIT_WAIT = 30  # seconds; if the reset is longer than this, give up and report it
 
 mcp = FastMCP("reddit")
+_lock = threading.Lock()
+_last_request = 0.0
+_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,50}$")
+_ID_RE = re.compile(r"^[a-z0-9]{1,12}$")
+FOOTER = "\n\n(Source: Arctic Shift archive, not live Reddit. Scores and counts are snapshots.)"
 
 
-def _reddit():
-    if not CLIENT_ID:
-        raise ValueError("REDDIT_CLIENT_ID environment variable not set")
-    return praw.Reddit(
-        client_id=CLIENT_ID,
-        client_secret="",  # empty string required for installed app OAuth flow
-        user_agent=USER_AGENT,
+def _get(path: str, params: dict) -> list:
+    """GET an Arctic Shift endpoint, with spacing and retry on timeouts/5xx."""
+    global _last_request
+    last_error = "unknown error"
+    for attempt in range(RETRIES):
+        with _lock:
+            wait = MIN_INTERVAL - (time.monotonic() - _last_request)
+            if wait > 0:
+                time.sleep(wait)
+            _last_request = time.monotonic()
+        try:
+            resp = httpx.get(
+                f"{BASE_URL}/{path}",
+                params=params,
+                headers={"User-Agent": USER_AGENT},
+                timeout=30,
+            )
+        except httpx.HTTPError as exc:
+            last_error = f"network error: {exc}"
+        else:
+            try:
+                body = resp.json()
+            except ValueError:
+                body = {}
+            error = str(body.get("error") or "")
+            if resp.status_code == 200 and body.get("data") is not None:
+                return body["data"]
+            last_error = error or f"HTTP {resp.status_code}"
+            # Retry timeouts, rate limits and server errors; fail fast on anything else.
+            retryable = resp.status_code in (429,) or resp.status_code >= 500 or "timeout" in error.lower()
+            if not retryable:
+                break
+            if resp.status_code == 429:
+                # The archive says to wait until X-RateLimit-Reset (seconds) before retrying.
+                try:
+                    reset = float(resp.headers.get("X-RateLimit-Reset", ""))
+                except ValueError:
+                    reset = 0.0
+                if reset > MAX_RATE_LIMIT_WAIT:
+                    last_error = f"rate limited; resets in {int(reset)}s"
+                    break
+                time.sleep(max(reset, 1.0) + 1)
+                continue
+        time.sleep(2 * (attempt + 1))
+    raise RuntimeError(f"Arctic Shift request failed after retries: {last_error}")
+
+
+def _date(created_utc) -> str:
+    try:
+        return datetime.datetime.fromtimestamp(int(created_utc), datetime.timezone.utc).strftime("%Y-%m-%d")
+    except (TypeError, ValueError):
+        return "?"
+
+
+def _clean_sub(subreddit: str) -> str:
+    name = subreddit.strip().removeprefix("r/")
+    if not _NAME_RE.match(name):
+        raise ValueError(f"Invalid subreddit name: {subreddit!r}")
+    return name
+
+
+def _post_line(post: dict) -> str:
+    return (
+        f"[Score: {post.get('score', 0)}] {post.get('title', '(no title)')}\n"
+        f"  Author: u/{post.get('author')}  |  Comments: {post.get('num_comments', 0)}  |  "
+        f"Date: {_date(post.get('created_utc'))}  |  ID: {post.get('id')}\n"
+        f"  URL: {post.get('url') or ('https://www.reddit.com' + str(post.get('permalink', '')))}"
     )
 
 
-@mcp.tool()
 def get_subreddit_posts(subreddit: str, sort: str = "new", limit: int = 25) -> str:
     """
     Fetch posts from a subreddit.
 
     Args:
         subreddit: Subreddit name without r/ prefix (e.g. 'GrowthStockInvesting')
-        sort: Feed sort order — new, hot, top, rising (default: new)
+        sort: 'new' (default) or 'top' (highest score among the 100 newest posts).
+            'hot' and 'rising' are not available in the archive and fall back to 'new'.
         limit: Number of posts to return (default: 25, max: 100)
     """
-    reddit = _reddit()
-    sub = reddit.subreddit(subreddit)
-    feed = getattr(sub, sort)(limit=min(limit, 100))
-    posts = []
-    for post in feed:
-        posts.append(
-            f"[Score: {post.score}] {post.title}\n"
-            f"  Author: u/{post.author}  |  Comments: {post.num_comments}  |  ID: {post.id}\n"
-            f"  URL: {post.url}"
-        )
-    return "\n\n".join(posts) if posts else "No posts found."
+    name = _clean_sub(subreddit)
+    limit = max(1, min(limit, MAX_LIMIT))
+    fetch = MAX_LIMIT if sort == "top" else limit
+    posts = _get("posts/search", {"subreddit": name, "limit": fetch, "sort": "desc"})
+    note = ""
+    if sort == "top":
+        posts = sorted(posts, key=lambda p: p.get("score", 0), reverse=True)
+    elif sort != "new":
+        note = f"(sort '{sort}' is not available in the archive; showing newest posts)\n\n"
+    posts = posts[:limit]
+    if not posts:
+        return "No posts found." + FOOTER
+    return note + "\n\n".join(_post_line(p) for p in posts) + FOOTER
 
 
-@mcp.tool()
 def get_post(post_id: str, comment_limit: int = 20) -> str:
     """
     Fetch a Reddit post and its top comments by post ID.
 
     Args:
-        post_id: Reddit post ID (e.g. '1abc123' — the part after /comments/)
+        post_id: Reddit post ID (e.g. '1abc123' - the part after /comments/)
         comment_limit: Max top-level comments to return (default: 20)
     """
-    reddit = _reddit()
-    submission = reddit.submission(id=post_id)
-    submission.comments.replace_more(limit=0)
-
-    body = submission.selftext.strip() if submission.selftext else "[link post]"
+    pid = post_id.strip().removeprefix("t3_")
+    if not _ID_RE.match(pid):
+        raise ValueError(f"Invalid post ID: {post_id!r}")
+    posts = _get("posts/ids", {"ids": pid})
+    if not posts:
+        return f"Post {pid} not found in the archive (it may be too new or removed)." + FOOTER
+    post = posts[0]
+    body = (post.get("selftext") or "").strip() or "[link post]"
     result = (
-        f"Title: {submission.title}\n"
-        f"Author: u/{submission.author}  |  Score: {submission.score}  |  "
-        f"Comments: {submission.num_comments}\n\n"
+        f"Title: {post.get('title')}\n"
+        f"Author: u/{post.get('author')}  |  Score: {post.get('score', 0)}  |  "
+        f"Comments: {post.get('num_comments', 0)}  |  Date: {_date(post.get('created_utc'))}\n"
+        f"Subreddit: r/{post.get('subreddit')}\n\n"
         f"{body}\n\n"
         f"--- Top Comments ---"
     )
-    for comment in list(submission.comments)[:comment_limit]:
-        if not hasattr(comment, "body"):
-            continue
-        result += (
-            f"\n\n[{comment.score}] u/{comment.author}:\n"
-            f"{comment.body[:800]}"
-        )
-    return result
+    comments = _get("comments/search", {"link_id": f"t3_{pid}", "limit": MAX_LIMIT})
+    top_level = [c for c in comments if c.get("parent_id") == f"t3_{pid}"]
+    top_level.sort(key=lambda c: c.get("score", 0), reverse=True)
+    for comment in top_level[: max(0, comment_limit)]:
+        result += f"\n\n[{comment.get('score', 0)}] u/{comment.get('author')}:\n{(comment.get('body') or '')[:800]}"
+    if not top_level:
+        result += "\n\n(no comments found in the archive)"
+    return result + FOOTER
 
 
-@mcp.tool()
 def search_subreddit(subreddit: str, query: str, limit: int = 15) -> str:
     """
-    Search for posts within a subreddit.
+    Search post titles within a subreddit (keyword match; the archive's full-text search is
+    unreliable). Supports "exact phrase", Word1 OR Word2, and -ExcludedWord.
 
     Args:
         subreddit: Subreddit name without r/ prefix
         query: Search query string
         limit: Max results to return (default: 15)
     """
-    reddit = _reddit()
-    sub = reddit.subreddit(subreddit)
-    results = []
-    for post in sub.search(query, limit=limit, sort="relevance"):
-        results.append(
-            f"[Score: {post.score}] {post.title}\n"
-            f"  Author: u/{post.author}  |  ID: {post.id}"
-        )
-    return "\n\n".join(results) if results else "No results found."
+    name = _clean_sub(subreddit)
+    limit = max(1, min(limit, MAX_LIMIT))
+    # The archive's full-text 'query' parameter times out; 'title' keyword search (scoped by
+    # subreddit) is fast, so searches match post titles only.
+    posts = _get("posts/search", {"subreddit": name, "title": query, "limit": limit, "sort": "desc"})
+    if not posts:
+        return "No results found." + FOOTER
+    return "\n\n".join(_post_line(p) for p in posts) + FOOTER
+
+
+for _tool in (get_subreddit_posts, get_post, search_subreddit):
+    mcp.tool()(_tool)
 
 
 if __name__ == "__main__":
