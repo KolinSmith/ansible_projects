@@ -1,0 +1,37 @@
+---
+# Turn the PIA VPN for pia_redirect_group on or off by enabling/disabling the pfSense rule
+# "IPs to be routed over PIA" (LAN, route-to the PIA WireGuard gateway). The rule is toggled,
+# never deleted and recreated: it carries the PIA_NO_WAN_EGRESS tag that the WAN kill-switch
+# rule matches, and pfsensible.core.pfsense_rule cannot set that tag.
+#
+# Needs: pia_vpn_disabled (true = VPN off, false = VPN on).
+
+- name: Check that the PIA WireGuard rule exists
+  ansible.builtin.command:
+    cmd: xmllint --xpath 'count(//filter/rule[descr="IPs to be routed over PIA"])' /cf/conf/config.xml
+  register: pia_rule_count
+  changed_when: false
+  check_mode: false
+
+- name: Refuse to continue if the rule is missing (creating it here would lose the kill-switch tag)
+  ansible.builtin.assert:
+    that:
+      - pia_rule_count.stdout | trim | int == 1
+    quiet: true
+    fail_msg: >-
+      Expected exactly one pfSense rule named "IPs to be routed over PIA", found
+      {{ pia_rule_count.stdout | trim }}. Recreate it by hand (LAN, pass, source pia_redirect_group,
+      gateway PIA_OVER_WIREGUARD, tag PIA_NO_WAN_EGRESS) before using vpnOn/vpnOff.
+
+- name: Enable or disable the PIA WireGuard rule
+  pfsensible.core.pfsense_rule:
+    name: 'IPs to be routed over PIA'
+    action: pass
+    interface: lan
+    ipprotocol: inet
+    source: pia_redirect_group
+    destination: any
+    gateway: PIA_OVER_WIREGUARD
+    tracker: 1724169413
+    disabled: "{{ pia_vpn_disabled | bool }}"
+    state: present
