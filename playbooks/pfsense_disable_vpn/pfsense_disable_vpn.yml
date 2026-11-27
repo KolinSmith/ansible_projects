@@ -1,28 +1,21 @@
-# ansible-playbook pfsense_enable_vpn.yml 
----
-  - name: pfsense_disable_vpn
-    hosts: pfsense_router
-    gather_facts: yes
-    become: yes
-    collections:
-      - pfsensible.core.pfsense_alias
-    tasks:
-      # - name: Remove my IP from the pia_redirect_group alias
-      #   pfsense_alias:
-      #     name: pia_redirect_group
-      #     address: 192.168.3.333 #had to do this since it was deleting the whole alias when i did alias: absent
-      #     type: host
-      #     state: present
-
-      - name: remove firewall rule for pia
-        pfsensible.core.pfsense_rule:
-          name: 'Send PIA alias over VPN'
-          action: pass
-          interface: lan
-          ipprotocol: inet
-          protocol: any
-          source: pia_redirect_group
-          destination: any
-          gateway: 'PIA_VPN_VPNV4'
-          before: 'Default allow LAN to any rule'
-          state: absent
+# vpnOff alias on voyager:
+#   sudo ansible-playbook playbooks/pfsense_disable_vpn/pfsense_disable_vpn.yml
+#
+# Turns the PIA VPN OFF for pia_redirect_group (192.168.3.3 Enterprise, .6, .9) by disabling
+# the pfSense rule "IPs to be routed over PIA" (PIA WireGuard gateway). The rule is toggled, not
+# deleted, so its kill-switch tag stays intact. The old OpenVPN rule is no longer used.
+#
+# Note: the separate rule "Drop PIA group IPv6 traffic" keeps blocking IPv6 for the group either way.
+- name: pfsense_disable_vpn
+  hosts: pfsense_router
+  gather_facts: false
+  become: true
+  collections:
+    - pfsensible.core
+  vars:
+    pia_vpn_disabled: true
+  tasks:
+    - name: Toggle the PIA WireGuard rule
+      ansible.builtin.include_role:
+        name: pfsense_firewall
+        tasks_from: pia_vpn.yml
