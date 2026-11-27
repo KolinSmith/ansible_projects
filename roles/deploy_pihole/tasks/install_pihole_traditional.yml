@@ -39,10 +39,20 @@
       owner: pihole
       group: pihole
 
+  # The interface name differs per board (eth0 on the old ds9, end0 on the Orange Pi Zero 3).
+  # Pi-hole answers only on the interface it is given, so fail here rather than write a guess.
+  - name: assert the default network interface was detected
+    assert:
+      that:
+        - ansible_default_ipv4 is defined
+        - ansible_default_ipv4.interface is defined
+      fail_msg: "No default IPv4 interface in facts; refusing to write PIHOLE_INTERFACE"
+
   - name: add pihole config file setupVars.conf file to /etc/pihole
     #https://web.archive.org/web/20230102233129/https://www.tecmint.com/install-rsyslog-centralized-logging-in-centos-ubuntu/
+    # Role-relative template: ships with the role, not read from whatever branch the controller has checked out.
     template:
-      src: "{{ lookup('env', 'HOME') }}/code_base/ansible_projects/templates/pihole_setup_vars.j2"
+      src: pihole_setup_vars.j2
       dest: /etc/pihole/setupVars.conf
       owner: pihole #replaced root with this so that the pihole username could access the database file
       group: pihole
@@ -51,6 +61,18 @@
   - name: install pihole
     shell: curl -sSL https://install.pi-hole.net | sudo PIHOLE_SKIP_OS_CHECK=true bash
     become: true
+
+  # Query from the controller, not from the host itself: a query on the host's own address
+  # can succeed while other machines are refused (the 2026-11 ds9 outage).
+  - name: verify Pi-hole answers DNS queries from another machine
+    command: dig +time=3 +tries=1 +short @{{ ansible_default_ipv4.address }} example.com
+    delegate_to: localhost
+    become: false
+    changed_when: false
+    register: pihole_remote_query
+    retries: 5
+    delay: 5
+    until: pihole_remote_query.stdout | trim | length > 0
 
   # - name: add "{{ username }}" to /etc/pihole so it has access to the database file
   #   username: 
