@@ -24,7 +24,18 @@ The old `REDDIT_CLIENT_ID` setting is no longer used and can be removed.
 |---|---|
 | `get_subreddit_posts` | Newest posts in a subreddit (`sort="top"` = highest score among the 100 newest; `hot`/`rising` fall back to new) |
 | `get_post` | A post (full text) and its top-level comments by ID |
-| `search_subreddit` | Keyword search over post titles within a subreddit |
+| `search_subreddit` | Keyword search over post titles within a subreddit (Arctic Shift). Times out on very active subreddits |
+| `search_reddit` | Full-text search over posts or comments (PullPush). Works on big subreddits; see "Searching with PullPush" |
+
+## Searching with PullPush
+
+`search_subreddit` cannot search big subreddits (the Arctic Shift archive's title search times out on them, which its docs say to expect). `search_reddit` searches a second public archive, [PullPush](https://pullpush.io), instead. The usual flow is: search with `search_reddit`, then read the full thread with `get_post(ID)`, which stays on Arctic Shift.
+
+- `kind="posts"` (default) searches title and text. `kind="comments"` searches comment bodies, and defaults to the last 31 days because PullPush refuses wide comment searches ("query too complex"). Pass `after`/`before` (YYYY-MM-DD) to look elsewhere, a month or so at a time.
+- Words match anywhere, so put exact phrases in double quotes (`"jack road"`) and prefer specific names. Each result shows the part of the text around the match, plus the thread ID.
+- Limits, kept conservative because it is a volunteer service: at least 4 s between requests, at most 8 requests per 60 s, 25 results per search. It is never retried. A 429, or 2 failures in a row, makes the server leave PullPush alone for 2 minutes. These numbers are cautious guesses; PullPush's own limits were not verified.
+- Data lags live Reddit (the newest r/JapanTravel post seen was from mid-October 2026) and some items are missing.
+- `PULLPUSH_BASE` overrides the API base URL.
 
 ## Limits
 

@@ -13,6 +13,7 @@ live site, and the service has no uptime guarantees.
 
 import collections
 import datetime
+import html
 import os
 import re
 import threading
@@ -45,6 +46,26 @@ _cooldown_until = 0.0
 _NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,50}$")
 _ID_RE = re.compile(r"^[a-z0-9]{1,12}$")
 FOOTER = "\n\n(Source: Arctic Shift archive, not live Reddit. Scores and counts are snapshots.)"
+
+# --- PullPush: full-text search over posts and comments -------------------------------------
+# Arctic Shift cannot search the text of big subreddits (it times out), so searching goes through
+# PullPush (https://pullpush.io), a second public Reddit archive. Reading a whole thread still goes
+# through Arctic Shift (get_post), which is reliable. PullPush is a volunteer service too, so it
+# gets its own conservative limits and is never retried.
+PP_BASE = os.environ.get("PULLPUSH_BASE", "https://api.pullpush.io/reddit/search")
+PP_MAX_LIMIT = 25          # results per search
+PP_MIN_INTERVAL = 4.0      # seconds between PullPush requests
+PP_BUDGET_REQUESTS = 8     # at most this many PullPush requests ...
+PP_BUDGET_WINDOW = 60      # ... in any rolling window of this many seconds
+PP_STRIKES = 2             # consecutive timeouts/errors before backing off
+PP_COOLDOWN = 120          # seconds to leave PullPush alone after those strikes or a 429
+PP_COMMENT_DAYS = 31       # default time window for comment search (PullPush rejects wide ones)
+_pp_lock = threading.Lock()
+_pp_last = 0.0
+_pp_times: collections.deque = collections.deque()
+_pp_strikes = 0
+_pp_cooldown_until = 0.0
+PP_FOOTER = "\n\n(Source: PullPush archive, not live Reddit. Use get_post with a thread ID to read the full thread.)"
 
 
 def _reserve_slot() -> None:
@@ -240,7 +261,177 @@ def search_subreddit(subreddit: str, query: str, limit: int = 15) -> str:
     return "\n\n".join(_post_line(p) for p in posts) + FOOTER
 
 
-for _tool in (get_subreddit_posts, get_post, search_subreddit):
+def _pp_reserve_slot() -> None:
+    """Take one PullPush request slot: refuse during a cooldown or over budget, else space it out."""
+    global _pp_last
+    with _pp_lock:
+        now = time.monotonic()
+        if now < _pp_cooldown_until:
+            raise RuntimeError(
+                f"PullPush is being left alone for {int(_pp_cooldown_until - now) + 1}s after errors "
+                "or a rate limit. Try again then, or read a thread by ID with get_post."
+            )
+        while _pp_times and now - _pp_times[0] > PP_BUDGET_WINDOW:
+            _pp_times.popleft()
+        if len(_pp_times) >= PP_BUDGET_REQUESTS:
+            retry_in = int(PP_BUDGET_WINDOW - (now - _pp_times[0])) + 1
+            raise RuntimeError(
+                f"Local PullPush budget reached ({PP_BUDGET_REQUESTS} requests per {PP_BUDGET_WINDOW}s); "
+                f"try again in {retry_in}s."
+            )
+        wait = PP_MIN_INTERVAL - (now - _pp_last)
+        if wait > 0:
+            time.sleep(wait)
+        _pp_last = time.monotonic()
+        _pp_times.append(_pp_last)
+
+
+def _pp_failure(cooldown: bool) -> None:
+    """Count a PullPush failure; a 429 or enough failures in a row start a cooldown."""
+    global _pp_strikes, _pp_cooldown_until
+    with _pp_lock:
+        _pp_strikes += 1
+        if cooldown or _pp_strikes >= PP_STRIKES:
+            _pp_cooldown_until = time.monotonic() + PP_COOLDOWN
+            _pp_strikes = 0
+
+
+def _pp_get(kind: str, params: dict) -> list:
+    """One PullPush request ('submission' or 'comment'). Never retried."""
+    global _pp_strikes
+    _pp_reserve_slot()
+    try:
+        resp = httpx.get(
+            f"{PP_BASE}/{kind}/",
+            params=params,
+            headers={"User-Agent": USER_AGENT},
+            timeout=40,
+        )
+    except httpx.HTTPError as exc:
+        _pp_failure(cooldown=False)
+        raise RuntimeError(f"PullPush request failed ({type(exc).__name__}). Not retrying.") from exc
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {}
+    if resp.status_code == 200 and isinstance(body.get("data"), list):
+        with _pp_lock:
+            _pp_strikes = 0
+        return body["data"]
+    error = str(body.get("error") or "")
+    if resp.status_code == 429:
+        _pp_failure(cooldown=True)
+        raise RuntimeError("PullPush rate limited us. Leaving it alone for a couple of minutes.")
+    if resp.status_code == 400 and "too complex" in error.lower():
+        # A query problem, not an outage, so it does not count as a failure.
+        raise RuntimeError(
+            "PullPush says the query is too complex. Narrow it: use a smaller date range with "
+            "after/before (about a month for comments), name a subreddit, or use a more specific phrase."
+        )
+    _pp_failure(cooldown=False)
+    raise RuntimeError(f"PullPush returned HTTP {resp.status_code}: {error or 'no detail'}. Not retrying.")
+
+
+def _to_epoch(value: str, name: str) -> int:
+    try:
+        day = datetime.datetime.strptime(value.strip(), "%Y-%m-%d")
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a date like 2026-10-31, got {value!r}") from exc
+    return int(day.replace(tzinfo=datetime.timezone.utc).timestamp())
+
+
+def _clip(text: str, n: int) -> str:
+    text = html.unescape(text or "").replace("\r", " ").replace("\n", " ").strip()
+    return text if len(text) <= n else text[: n - 1] + "..."
+
+
+def _context(text: str, query: str, n: int = 260) -> str:
+    """The part of `text` around the first search word, so a result shows why it matched."""
+    text = html.unescape(text or "").replace("\r", " ").replace("\n", " ").strip()
+    terms = [a or b for a, b in re.findall(r'"([^"]+)"|(\S+)', query)]
+    low = text.lower()
+    hits = [low.find(t.lower()) for t in terms if len(t) >= 3 and low.find(t.lower()) >= 0]
+    if not hits:
+        return text if len(text) <= n else text[: n - 3] + "..."
+    start = max(0, min(hits) - 80)
+    chunk = text[start : start + n]
+    return ("..." if start else "") + chunk + ("..." if start + n < len(text) else "")
+
+
+def search_reddit(
+    query: str,
+    subreddit: str = "",
+    kind: str = "posts",
+    sort: str = "score",
+    after: str = "",
+    before: str = "",
+    limit: int = 10,
+) -> str:
+    """
+    Full-text search over Reddit posts or comments (PullPush archive). Works on big
+    subreddits where search_subreddit times out, but it is a different archive, so results
+    can lag or miss recent items. Then read a full thread with get_post(thread ID).
+
+    Args:
+        query: Words to find (matches title and text for posts, body for comments). Words
+            match anywhere, so put an exact phrase in double quotes, e.g. '"jack road"', and
+            prefer specific names over common words.
+        subreddit: Optional subreddit name without r/ prefix
+        kind: 'posts' (default) or 'comments'
+        sort: 'score' (best first, default) or 'new'
+        after: Optional start date, YYYY-MM-DD
+        before: Optional end date, YYYY-MM-DD
+        limit: Results to return (default 10, max 25). Comment searches default to the last
+            31 days unless you give after/before, because PullPush refuses wide comment searches.
+    """
+    query = query.strip()
+    if not query or len(query) > 200:
+        raise ValueError("query must be 1 to 200 characters")
+    if kind not in ("posts", "comments"):
+        raise ValueError("kind must be 'posts' or 'comments'")
+    if sort not in ("score", "new"):
+        raise ValueError("sort must be 'score' or 'new'")
+    limit = max(1, min(limit, PP_MAX_LIMIT))
+    params: dict = {
+        "q": query,
+        "size": limit,
+        "sort": "desc",
+        "sort_type": "score" if sort == "score" else "created_utc",
+    }
+    if subreddit.strip():
+        params["subreddit"] = _clean_sub(subreddit)
+    if after.strip():
+        params["after"] = _to_epoch(after, "after")
+    if before.strip():
+        params["before"] = _to_epoch(before, "before")
+    if kind == "comments" and "after" not in params:
+        params["after"] = int(time.time()) - PP_COMMENT_DAYS * 86400
+    rows = _pp_get("submission" if kind == "posts" else "comment", params)
+    lines = []
+    for row in rows:
+        when = _date(row.get("created_utc"))
+        sub = row.get("subreddit") or "?"
+        if kind == "posts":
+            snippet = _context(row.get("selftext", ""), query)
+            if snippet in ("[removed]", "[deleted]"):
+                snippet = ""
+            lines.append(
+                f"[Score: {row.get('score', 0)}] {_clip(row.get('title', '(no title)'), 140)}\n"
+                f"  r/{sub}  |  Comments: {row.get('num_comments', 0)}  |  Date: {when}  |  ID: {row.get('id')}"
+                + (f"\n  {snippet}" if snippet else "")
+            )
+        else:
+            body = _context(row.get("body", ""), query, 400)
+            if body in ("[removed]", "[deleted]", ""):
+                continue
+            thread = str(row.get("link_id") or "").removeprefix("t3_")
+            lines.append(f"[Score: {row.get('score', 0)}] r/{sub}  |  Date: {when}  |  Thread ID: {thread}\n  {body}")
+    if not lines:
+        return "No results found." + PP_FOOTER
+    return "\n\n".join(lines) + PP_FOOTER
+
+
+for _tool in (get_subreddit_posts, get_post, search_subreddit, search_reddit):
     mcp.tool()(_tool)
 
 
